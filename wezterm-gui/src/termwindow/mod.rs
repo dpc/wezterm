@@ -84,6 +84,7 @@ pub mod render;
 pub mod resize;
 mod selection;
 pub mod spawn;
+mod tau_blob;
 pub mod webgpu;
 use crate::spawn::SpawnWhere;
 use prevcursor::PrevCursorPos;
@@ -3202,12 +3203,14 @@ impl TermWindow {
         if let Some(link) = self.current_highlight.as_ref().cloned() {
             let window = GuiWin::new(self);
             let pane = MuxPane(pane.pane_id());
+            let config = self.config.clone();
 
             async fn open_uri(
                 lua: Option<Rc<mlua::Lua>>,
                 window: GuiWin,
                 pane: MuxPane,
                 link: String,
+                config: ConfigHandle,
             ) -> anyhow::Result<()> {
                 let default_click = match lua {
                     Some(lua) => {
@@ -3222,14 +3225,18 @@ impl TermWindow {
                     None => true,
                 };
                 if default_click {
-                    log::info!("clicking {}", link);
-                    wezterm_open_url::open_url(&link);
+                    if link.starts_with(tau_blob::SCHEME_PREFIX) {
+                        tau_blob::open(link, &config.tau_blob_viewer);
+                    } else {
+                        log::info!("clicking {}", link);
+                        wezterm_open_url::open_url(&link);
+                    }
                 }
                 Ok(())
             }
 
             promise::spawn::spawn(config::with_lua_config_on_main_thread(move |lua| {
-                open_uri(lua, window, pane, link.uri().to_string())
+                open_uri(lua, window, pane, link.uri().to_string(), config)
             }))
             .detach();
         }

@@ -58,3 +58,62 @@ printf '\e]8;;http://example.com\e\\This is a link\e]8;;\e\\\n'
 
 will output the text `This is a link` that when clicked will open
 `http://example.com` in your browser.
+
+### Tau Blob Links
+
+This fork recognizes plain-text and OSC 8 `tau-blob:` links with a 24-character
+lowercase hexadecimal key. To open either kind of link from the terminal, set
+`tau_blob_viewer` in `wezterm.lua`:
+
+```lua
+config.tau_blob_viewer = { 'xdg-open' }
+```
+
+List the viewer executable first, followed by any arguments. An empty list
+(the default) disables the built-in handler.
+
+On click, WezTerm runs `tau blob download <uri>` locally. The `tau` executable
+that WezTerm finds on the GUI process's `PATH` must support this subcommand.
+WezTerm appends the downloaded file's absolute path as a single argument to
+the viewer command. Tau manages the downloaded file and its lifetime. Check
+the WezTerm logs for download or viewer failures.
+
+The [`open-uri` event](config/lua/window-events/open-uri.md) can override
+click handling. If you replace the default hyperlink rules, use
+`wezterm.default_hyperlink_rules()` as a base to keep plain-text Tau links
+clickable.
+
+#### Smoke test with stand-ins
+
+On Linux, put these three stand-in executables in a scratch directory:
+
+- Have `tau` check that it received `blob download tau-blob:0123456789abcdef01234567`,
+  record the call, and print the absolute path to an existing file with a
+  space in its name. End the output with LF.
+- Have `viewer` record its arguments.
+- Have `xdg-open` record every call.
+
+Set `tau_blob_viewer = { 'viewer', '--example argument' }` in a temporary Lua
+configuration. Put the scratch directory first on the GUI's `PATH` and start
+a fresh WezTerm process with that configuration.
+
+In the new window, paste these commands into a shell:
+
+```sh
+printf '<tau-blob:0123456789abcdef01234567>.\n'
+printf '\033]8;;tau-blob:0123456789abcdef01234567\033\\blob\033]8;;\033\\\n'
+printf '\033]8;;tau-blob:0123456789abcdef012345678\033\\invalid\033]8;;\033\\\n'
+printf 'https://example.invalid/test\n'
+```
+
+Click each link in order and clear the recorded calls between checks:
+
+1. **Plain-text Tau link:** Expect a call to `tau` and exactly two arguments to
+   `viewer`: `--example argument` and the full file path, each as one argument.
+2. **Valid OSC 8 Tau link:** Expect the same calls and arguments as in check 1.
+3. **Malformed OSC 8 Tau link:** Expect no call to `tau` or `viewer`.
+4. **HTTPS link:** Expect `xdg-open` to receive the URL. Only this case should call it.
+5. **Handler returns false:** Set an `open-uri` handler that returns `false`
+   and click a valid Tau link. Expect no call to `tau` or `viewer`.
+6. **Empty viewer:** Remove the handler, set an empty `tau_blob_viewer`, and
+   click a valid Tau link. Expect no call to `tau` or `viewer`.

@@ -324,6 +324,10 @@ pub struct Config {
     #[dynamic(default = "default_hyperlink_rules")]
     pub hyperlink_rules: Vec<hyperlink::Rule>,
 
+    /// Program and arguments for opening a local Tau blob. Empty disables it.
+    #[dynamic(default)]
+    pub tau_blob_viewer: Vec<String>,
+
     /// What to set the TERM variable to
     #[dynamic(default = "default_term")]
     pub term: String,
@@ -1811,6 +1815,12 @@ pub fn default_hyperlink_rules() -> Vec<hyperlink::Rule> {
         hyperlink::Rule::new(hyperlink::CLOSING_PARENTHESIS_HYPERLINK_PATTERN, "$0").unwrap(),
         // 2) include terminating _, / or - characters, if any
         hyperlink::Rule::new(hyperlink::GENERIC_HYPERLINK_PATTERN, "$0").unwrap(),
+        // A prose delimiter can end a blob reference, but a URI suffix cannot.
+        hyperlink::Rule::new(
+            r#"\btau-blob:[0-9a-f]{24}(?=[.,;!]*(?:$|[\s>\])}"']))"#,
+            "$0",
+        )
+        .unwrap(),
         // implicit mailto link
         hyperlink::Rule::new(r"\b\w+@[\w-]+(\.[\w-]+)+\b", "mailto:$0").unwrap(),
     ]
