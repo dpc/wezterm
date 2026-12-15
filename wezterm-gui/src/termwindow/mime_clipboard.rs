@@ -1,4 +1,6 @@
 //! OSC5522 GUI attachment. Native offers stay inside this process.
+mod voice;
+
 use super::{TermWindow, TermWindowNotif};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -439,12 +441,17 @@ impl MimeClipboard {
         .detach();
     }
 
-    fn paste(self: &Arc<Self>, tw: &TermWindow, clipboard: Clipboard) {
+    fn paste(
+        self: &Arc<Self>,
+        tw: &TermWindow,
+        clipboard: Clipboard,
+        mut recording: Option<voice::Recording>,
+    ) {
         self.reap();
         let epoch = self.generation.load(Ordering::Acquire);
         // A new gesture requires focused input routing. Once accepted, its exact
         // native offer and lifecycle epoch, not window focus, bound the work.
-        if tw.focused.is_none() || !self.active(tw, epoch) {
+        if tw.focused.is_none() || !self.active(tw, epoch) || !self.enabled() {
             return;
         }
         if self.session.lock().unwrap().protocol.is_busy()
@@ -468,9 +475,16 @@ impl MimeClipboard {
                 return;
             }
         };
-        let future = self.window.clipboard_offer(clipboard);
+        let future = match &recording {
+            Some(voice) => voice.start(
+                tw.config.osc5522_clipboard_read_limit,
+                self.generation.clone(),
+                epoch,
+            ),
+            None => self.window.clipboard_offer(clipboard),
+        };
         #[cfg(target_os = "linux")]
-        let file_paste = tw.config.enable_osc5522_file_paste;
+        let file_paste = recording.is_none() && tw.config.enable_osc5522_file_paste;
         #[cfg(target_os = "linux")]
         let file_limit = tw.config.osc5522_clipboard_read_limit;
         let this = self.clone();
@@ -490,54 +504,73 @@ impl MimeClipboard {
                 Ok::<_, anyhow::Error>(offer)
             }
             .await;
-            this.acquiring.store(false, Ordering::Release);
-            if this.generation.load(Ordering::Acquire) != epoch || !this.enabled() {
-                return;
-            }
-            match result {
-                Ok(offer) if offer.valid() => {
-                    // Protocol passwords decode to UTF-8, not arbitrary random bytes.
-                    let password = STANDARD.encode(format!(
-                        "{:032x}{:032x}",
-                        rand::random::<u128>(),
-                        rand::random::<u128>()
-                    ));
-                    let reply = {
-                        let _commit = this.commit.lock().unwrap();
-                        if !this.supported()
-                            || !this.enabled()
-                            || this.generation.load(Ordering::Acquire) != epoch
-                        {
-                            return;
-                        }
-                        let mut session = this.session.lock().unwrap();
-                        session
-                            .protocol
-                            .offer_for_epoch(
-                                password,
-                                offer.mime_types().to_vec(),
-                                clipboard == Clipboard::PrimarySelection,
-                                Instant::now(),
-                                epoch,
-                            )
-                            .map(|mut reply| {
-                                session.offer = Some(offer.clone());
-                                session.epoch = epoch;
-                                reply.epoch = epoch;
-                                reply.valid = Some(offer_validity(offer));
-                                reply
-                            })
-                    };
-                    // Never acquire the terminal writer while holding commit or
-                    // session locks: parser reset holds terminal then commit.
-                    if let Some(reply) = reply {
-                        pane.send_reserved_clipboard_response(reply, permit);
-                        this.schedule_expiry();
-                    } else {
-                        log::warn!("clipboard paste rejected before admission");
-                    }
+            // A recording can finish between an input event that switched
+            // the active pane and the next sync_mime_clipboards. Dispatch
+            // back through the window before admission to close that gap.
+            let window = recording.as_ref().map(|_| this.window.clone());
+            let admit = move |tw: Option<&TermWindow>| {
+                this.acquiring.store(false, Ordering::Release);
+                if this.generation.load(Ordering::Acquire) != epoch || !this.enabled() {
+                    return;
                 }
-                _ => log::warn!("clipboard paste rejected: native selection unavailable"),
+                if recording.as_ref().is_some_and(voice::Recording::cancelled) {
+                    return;
+                }
+                match result {
+                    Ok(offer) if offer.valid() => {
+                        // Protocol passwords decode to UTF-8, not arbitrary random bytes.
+                        let password = STANDARD.encode(format!(
+                            "{:032x}{:032x}",
+                            rand::random::<u128>(),
+                            rand::random::<u128>()
+                        ));
+                        let reply = {
+                            let _commit = this.commit.lock().unwrap();
+                            if tw.is_some_and(|tw| {
+                                !this.active(tw, epoch) || !tw.config.enable_osc5522_file_paste
+                            }) || !this.supported()
+                                || !this.enabled()
+                                || this.generation.load(Ordering::Acquire) != epoch
+                            {
+                                return;
+                            }
+                            let mut session = this.session.lock().unwrap();
+                            session
+                                .protocol
+                                .offer_for_epoch(
+                                    password,
+                                    offer.mime_types().to_vec(),
+                                    clipboard == Clipboard::PrimarySelection,
+                                    Instant::now(),
+                                    epoch,
+                                )
+                                .map(|mut reply| {
+                                    session.offer = Some(offer.clone());
+                                    session.epoch = epoch;
+                                    reply.epoch = epoch;
+                                    reply.valid = Some(offer_validity(offer));
+                                    reply
+                                })
+                        };
+                        // Never acquire the terminal writer while holding commit or
+                        // session locks: parser reset holds terminal then commit.
+                        if let Some(reply) = reply {
+                            pane.send_reserved_clipboard_response(reply, permit);
+                            this.schedule_expiry();
+                            if let Some(voice) = &mut recording {
+                                voice.offered = true;
+                            }
+                        } else {
+                            log::warn!("clipboard paste rejected before admission");
+                        }
+                    }
+                    _ => log::warn!("clipboard paste rejected: offer unavailable"),
+                }
+            };
+            if let Some(window) = window {
+                window.notify(TermWindowNotif::Apply(Box::new(move |tw| admit(Some(tw)))));
+            } else {
+                admit(None);
             }
         })
         .detach();
@@ -650,7 +683,7 @@ impl TermWindow {
     pub(super) fn paste_mime_clipboard(&self, pane: &Arc<dyn Pane>, clipboard: Clipboard) -> bool {
         if let Some(handler) = self.mime_clipboards.get(&pane.pane_id()) {
             if handler.enabled() {
-                handler.paste(self, clipboard);
+                handler.paste(self, clipboard, None);
                 return true;
             }
         }

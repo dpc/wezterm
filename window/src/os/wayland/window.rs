@@ -95,6 +95,23 @@ pub(super) struct KeyRepeatState {
 }
 
 impl KeyRepeatState {
+    fn repeated_event(&self, repeat_count: u16) -> WindowEvent {
+        match self.event.clone() {
+            WindowKeyEvent::KeyEvent(mut key) => {
+                key.repeat_count = repeat_count;
+                if let Some(raw) = &key.raw {
+                    raw.handled.mark_repeat();
+                }
+                WindowEvent::KeyEvent(key)
+            }
+            WindowKeyEvent::RawKeyEvent(mut raw) => {
+                raw.repeat_count = repeat_count;
+                raw.handled.mark_repeat();
+                WindowEvent::RawKeyEvent(raw)
+            }
+        }
+    }
+
     pub(super) fn schedule(state: Arc<Mutex<Self>>, window_id: usize) {
         promise::spawn::spawn_into_main_thread(async move {
             let delay;
@@ -155,17 +172,7 @@ impl KeyRepeatState {
                         elapsed -= gap;
                     }
 
-                    let event = match st.event.clone() {
-                        WindowKeyEvent::KeyEvent(mut key) => {
-                            key.repeat_count = repeat_count;
-                            WindowEvent::KeyEvent(key)
-                        }
-                        WindowKeyEvent::RawKeyEvent(mut raw) => {
-                            raw.repeat_count = repeat_count;
-                            WindowEvent::RawKeyEvent(raw)
-                        }
-                    };
-
+                    let event = st.repeated_event(repeat_count);
                     inner.events.dispatch(event);
 
                     st.when = Instant::now();

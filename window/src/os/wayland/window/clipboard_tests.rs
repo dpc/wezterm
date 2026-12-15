@@ -238,3 +238,31 @@ fn clipboard_window_callback_retains_native_offers_during_dispatch() {
         ready(published).unwrap();
     }
 }
+
+#[test]
+fn wayland_repeats_are_distinct_from_single_physical_presses() {
+    let mapper =
+        KeyboardWithFallback::new(crate::x11::keyboard::Keyboard::new_default().unwrap()).unwrap();
+    for raw in [true, false] {
+        let mut events = WindowEventSender::new(move |event, _| match event {
+            WindowEvent::RawKeyEvent(key) if raw => {
+                assert!(!key.handled.is_repeat());
+                key.set_handled();
+            }
+            WindowEvent::KeyEvent(key) if !raw => {
+                assert!(!key.raw.unwrap().handled.is_repeat());
+            }
+            _ => {}
+        });
+        events.assign_window(Window::Wayland(WaylandWindow(0)));
+        let state = KeyRepeatState {
+            event: mapper.process_wayland_key(47, true, &mut events).unwrap(),
+            when: Instant::now(),
+        };
+        match state.repeated_event(1) {
+            WindowEvent::RawKeyEvent(key) if raw => assert!(key.handled.is_repeat()),
+            WindowEvent::KeyEvent(key) if !raw => assert!(key.raw.unwrap().handled.is_repeat()),
+            _ => panic!("unexpected repeat"),
+        }
+    }
+}

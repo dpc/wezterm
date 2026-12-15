@@ -6,7 +6,7 @@ use alloc::sync::Arc;
 use bitflags::*;
 use core::convert::TryFrom;
 use core::fmt::Write;
-use core::sync::atomic::AtomicBool;
+use core::sync::atomic::AtomicU8;
 #[cfg(feature = "std")]
 use std::sync::LazyLock;
 use wezterm_dynamic::{FromDynamic, ToDynamic};
@@ -1290,19 +1290,29 @@ pub struct MouseEvent {
 }
 
 #[derive(Debug, Clone)]
-pub struct Handled(Arc<AtomicBool>);
+pub struct Handled(Arc<AtomicU8>);
 
 impl Handled {
     pub fn new() -> Self {
-        Self(Arc::new(AtomicBool::new(false)))
+        Self(Arc::new(AtomicU8::new(0)))
     }
 
     pub fn set_handled(&self) {
-        self.0.store(true, core::sync::atomic::Ordering::Relaxed);
+        self.0.fetch_or(1, core::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn is_handled(&self) -> bool {
-        self.0.load(core::sync::atomic::Ordering::Relaxed)
+        self.0.load(core::sync::atomic::Ordering::Relaxed) & 1 != 0
+    }
+
+    /// Mark an event synthesized by the Wayland repeat timer.
+    pub fn mark_repeat(&self) {
+        self.0.fetch_or(2, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Distinguish repeat events from initial presses, even when repeat_count is one.
+    pub fn is_repeat(&self) -> bool {
+        self.0.load(core::sync::atomic::Ordering::Relaxed) & 2 != 0
     }
 }
 

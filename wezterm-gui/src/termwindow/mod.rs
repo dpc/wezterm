@@ -369,6 +369,8 @@ pub struct TermWindow {
     mime_clipboards: HashMap<PaneId, Arc<mime_clipboard::MimeClipboard>>,
     /// Observed active pane, including overlay transitions.
     mime_active_pane: Option<PaneId>,
+    /// Applies to nested assignments as well as direct shortcut actions.
+    repeating_key: bool,
     pub window: Option<Window>,
     pub config: ConfigHandle,
     pub config_overrides: wezterm_dynamic::Value,
@@ -734,6 +736,7 @@ impl TermWindow {
             pane_state: RefCell::new(HashMap::new()),
             mime_clipboards: HashMap::new(),
             mime_active_pane: None,
+            repeating_key: false,
             current_mouse_buttons: vec![],
             current_mouse_capture: None,
             last_mouse_click: None,
@@ -993,11 +996,15 @@ impl TermWindow {
                 Ok(true)
             }
             WindowEvent::RawKeyEvent(event) => {
+                self.repeating_key = event.handled.is_repeat();
                 self.raw_key_event_impl(event, window);
+                self.repeating_key = false;
                 Ok(true)
             }
             WindowEvent::KeyEvent(event) => {
+                self.repeating_key = event.raw.as_ref().is_some_and(|r| r.handled.is_repeat());
                 self.key_event_impl(event, window);
+                self.repeating_key = false;
                 Ok(true)
             }
             WindowEvent::AdviseDeadKeyStatus(status) => {
@@ -2725,6 +2732,11 @@ impl TermWindow {
             }
             CopyTextTo { text, destination } => {
                 self.copy_to_clipboard(*destination, text.clone());
+            }
+            RecordVoice => {
+                if !self.repeating_key {
+                    self.record_voice(pane);
+                }
             }
             PasteFrom(source) => {
                 self.paste_from_clipboard(pane, *source);

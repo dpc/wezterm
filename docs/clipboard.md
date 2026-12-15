@@ -1,5 +1,25 @@
 # MIME clipboard access (OSC5522)
 
+## Recording a voice note
+
+Bind a key to `wezterm.action.RecordVoice` and set
+`enable_osc5522_file_paste = true`. There is no default shortcut. Install the
+local helper at `/run/current-system/sw/bin/wezterm-record-voice`.
+
+In a focused, OSC5522-enabled pane on native Wayland, press the shortcut to
+record until the helper detects silence. Press it again to cancel. Desktop
+notifications show the recording status. Changing panes or leaving mode 5522
+cancels the recording; switching OS window focus does not.
+
+The helper writes mono Ogg Opus to stdout. WezTerm offers the recording to the
+current application as a single file, `voice.ogg` (`audio/ogg`), including over
+SSH and compatible tmux. Use the shortcut only at a trusted prompt: mode 5522
+does not verify the application's identity.
+
+WezTerm neither reads nor replaces the desktop clipboard. If the recording
+fails or is empty, WezTerm sends nothing. “Offered” means the application
+can request the file; it does not mean the application has read it.
+
 ## Exporting an artifact as a desktop file
 
 This fork also supports an explicit, private **file export** operation. Updated

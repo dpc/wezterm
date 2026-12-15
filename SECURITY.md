@@ -55,6 +55,26 @@ the old object to a new generation while awaiting compositor confirmation.
 Pinned SCTK0.19.2 omits its ordinary-selection NULL callback; our narrow dispatch
 shim forwards that event after the toolkit updates its cache.
 
+### Explicit voice gesture
+
+The opt-in `RecordVoice` action requires the same file-paste setting and a
+focused pane in mode 5522. The trusted local helper,
+`/run/current-system/sw/bin/wezterm-record-voice`, takes no arguments or input.
+It determines the audio format and detects silence.
+
+The GUI accepts output only if the helper exits successfully and writes
+1–8,388,608 bytes to stdout. It treats the bytes as opaque and applies the
+configured read limit to the output including TAUFILES framing. The GUI uses
+one dedicated worker per process with a 65-second deadline. On cancellation
+or timeout, it kills the helper's process group. The helper and its
+descendants must stay in that group and handle GUI exit independently.
+
+A recording has no native selection identity, so desktop ownership changes
+do not affect it. Its grant starts after acquisition and uses the same
+one-shot read, expiry, response budget and epoch checks as file paste.
+Invoking the action again cancels an outstanding recording if WezTerm has
+not yet created the one-use offer.
+
 ### Explicit outbound file export
 
 The private `write-file` / `write-file-data` / `write-file` response family
