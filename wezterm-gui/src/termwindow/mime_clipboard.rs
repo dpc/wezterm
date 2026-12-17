@@ -513,9 +513,6 @@ impl MimeClipboard {
                 if this.generation.load(Ordering::Acquire) != epoch || !this.enabled() {
                     return;
                 }
-                if recording.as_ref().is_some_and(voice::Recording::cancelled) {
-                    return;
-                }
                 match result {
                     Ok(offer) if offer.valid() => {
                         // Protocol passwords decode to UTF-8, not arbitrary random bytes.

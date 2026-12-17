@@ -1,16 +1,13 @@
 //! One local, foreground recording gesture per GUI process.
 use super::*;
 use promise::{Future, Promise};
-use std::sync::atomic::AtomicU8;
 use std::time::Duration;
 use window::clipboard::ClipboardData;
 #[cfg(target_os = "linux")]
 use window::clipboard_files::FILE_BUNDLE_MIME;
 
-const IDLE: u8 = 0;
-const ACTIVE: u8 = 1;
-const CANCELLED: u8 = 2;
-static STATE: AtomicU8 = AtomicU8::new(IDLE);
+// The slot holds a unique finish flag until the Recording lease is dropped.
+static ACTIVE: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
 fn notify(message: &str) {
     wezterm_toast_notification::ToastNotification {
@@ -23,7 +20,7 @@ fn notify(message: &str) {
 }
 
 /// Holds exclusive access through GUI admission, including while the
-/// recorder result is queued. A second shortcut cancels rather than starts.
+/// recorder result is queued. A second shortcut asks the helper to finish.
 pub(super) struct Recording {
     /// The recording got a grant; the application may still decline it.
     pub(super) offered: bool,
@@ -31,11 +28,9 @@ pub(super) struct Recording {
 
 impl Drop for Recording {
     fn drop(&mut self) {
-        let state = STATE.swap(IDLE, Ordering::AcqRel);
+        ACTIVE.lock().unwrap().take();
         notify(if self.offered {
             "Voice note offered"
-        } else if state == CANCELLED {
-            "Recording cancelled"
         } else {
             "Voice note unavailable or discarded"
         });
@@ -43,19 +38,15 @@ impl Drop for Recording {
 }
 
 impl TermWindow {
-    /// Start recording in the focused pane or cancel an active recording.
+    /// Start recording in the focused pane or finish the active recording.
     pub(in crate::termwindow) fn record_voice(&self, pane: &Arc<dyn Pane>) {
-        if STATE
-            .compare_exchange(ACTIVE, CANCELLED, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
         {
-            return;
-        }
-        if STATE
-            .compare_exchange(IDLE, ACTIVE, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return;
+            let mut active = ACTIVE.lock().unwrap();
+            if let Some(finish) = active.as_ref() {
+                finish.store(true, Ordering::Release);
+                return;
+            }
+            *active = Some(Arc::new(AtomicBool::new(false)));
         }
         let recording = Recording { offered: false };
         if self.config.enable_osc5522_file_paste {
@@ -67,11 +58,6 @@ impl TermWindow {
 }
 
 impl Recording {
-    /// Check for a second shortcut before admitting the result.
-    pub(super) fn cancelled(&self) -> bool {
-        STATE.load(Ordering::Acquire) == CANCELLED
-    }
-
     #[cfg(not(target_os = "linux"))]
     /// Start acquisition bound to the original gesture generation.
     pub(super) fn start(
@@ -94,20 +80,28 @@ impl Recording {
         let mut promise = Promise::new();
         let result = promise.get_future().unwrap();
         let deadline = Instant::now() + Duration::from_secs(65);
+        let finish = Arc::downgrade(ACTIVE.lock().unwrap().as_ref().unwrap());
         let worker = std::thread::Builder::new()
             .name("voice-note".into())
             .spawn(move || {
                 let command =
                     std::process::Command::new("/run/current-system/sw/bin/wezterm-record-voice");
-                promise.result(capture(command, limit, deadline, || {
-                    generation.load(Ordering::Acquire) == epoch
-                        && STATE.load(Ordering::Acquire) == ACTIVE
-                }));
+                promise.result(capture(
+                    command,
+                    limit,
+                    deadline,
+                    || generation.load(Ordering::Acquire) == epoch && finish.strong_count() != 0,
+                    || {
+                        finish
+                            .upgrade()
+                            .is_some_and(|request| request.load(Ordering::Acquire))
+                    },
+                ));
             });
         if let Err(err) = worker {
             return Future::err(err.into());
         }
-        notify("Recording… Press again to cancel");
+        notify("Recording… Press again to finish");
         result
     }
 }
@@ -162,8 +156,9 @@ fn capture(
     limit: usize,
     deadline: Instant,
     valid: impl Fn() -> bool,
+    finish_requested: impl Fn() -> bool,
 ) -> anyhow::Result<Arc<dyn ClipboardOffer>> {
-    use std::io::{ErrorKind, Read};
+    use std::io::{ErrorKind, Read, Write};
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
     use window::clipboard_files::FILE_BUNDLE_LIMIT;
@@ -189,7 +184,7 @@ fn capture(
     check()?;
     let mut child = command
         .process_group(0)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -201,8 +196,18 @@ fn capture(
         pipe.set_non_blocking(true)?;
         let mut buf = [0; 8192];
         let mut eof = false;
+        let mut stdin = child.stdin.take();
         loop {
             check()?;
+            if let Some(mut input) = stdin.take_if(|_| finish_requested()) {
+                // Only this worker writes to the pipe, and only this one byte.
+                // Auto-finish may have closed the read end already.
+                if let Err(err) = input.write_all(b"F") {
+                    if err.kind() != ErrorKind::BrokenPipe {
+                        return Err(err.into());
+                    }
+                }
+            }
             if eof {
                 // Observe exit without releasing the group ID: descendants
                 // may have redirected stdout and outlived the helper.

@@ -7,18 +7,21 @@ Bind a key to `wezterm.action.RecordVoice` and set
 local helper at `/run/current-system/sw/bin/wezterm-record-voice`.
 
 In a focused, OSC5522-enabled pane on native Wayland, press the shortcut to
-record until the helper detects silence. Press it again to cancel. Desktop
-notifications show the recording status. Changing panes or leaving mode 5522
-cancels the recording; switching OS window focus does not.
+record. Press it again to finish. With the current helper release, you can
+also finish by pausing for five seconds. Desktop notifications show the
+recording status.
+Changing panes or leaving mode 5522 cancels the recording; switching OS window
+focus does not.
 
 The helper writes mono Ogg Opus to stdout. WezTerm offers the recording to the
 current application as a single file, `voice.ogg` (`audio/ogg`), including over
 SSH and compatible tmux. Use the shortcut only at a trusted prompt: mode 5522
 does not verify the application's identity.
 
-WezTerm neither reads nor replaces the desktop clipboard. If the recording
-fails or is empty, WezTerm sends nothing. “Offered” means the application
-can request the file; it does not mean the application has read it.
+WezTerm neither reads nor replaces the desktop clipboard. It discards failed,
+silent, empty, or invalidated recordings. An offer lets the application request
+the file; it doesn't mean the application has read it. When Tau puts the
+transcript in your draft, press Enter to submit it yourself.
 
 ## Exporting an artifact as a desktop file
 
