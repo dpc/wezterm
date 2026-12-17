@@ -532,7 +532,23 @@ impl Mux {
         // Synthesize focus events
         if let Some(prior_id) = prior {
             if let Some(pane) = self.get_pane(prior_id) {
-                pane.focus_changed(false);
+                // Preserve accepted clipboard work on window focus loss only
+                // if the prior pane is still active in its window.
+                match (
+                    self.resolve_pane_id(prior_id),
+                    self.resolve_pane_id(pane_id),
+                ) {
+                    (Some((_, prior_window, _)), Some((_, new_window, _)))
+                        if prior_window != new_window
+                            && self
+                                .get_active_tab_for_window(prior_window)
+                                .and_then(|tab| tab.get_active_pane())
+                                .is_some_and(|active| active.pane_id() == prior_id) =>
+                    {
+                        pane.window_focus_changed(false);
+                    }
+                    _ => pane.focus_changed(false),
+                }
             }
         }
         if let Some(pane) = self.get_pane(pane_id) {

@@ -2207,9 +2207,16 @@ mod test {
     use wezterm_term::color::ColorPalette;
     use wezterm_term::{KeyCode, KeyModifiers, Line, MouseEvent, StableRowIndex};
 
+    #[derive(Debug, PartialEq, Eq)]
+    enum FocusEvent {
+        Pane(bool),
+        Window(bool),
+    }
+
     struct FakePane {
         id: PaneId,
         size: Mutex<TerminalSize>,
+        focus_events: Arc<Mutex<Vec<FocusEvent>>>,
     }
 
     impl FakePane {
@@ -2217,6 +2224,7 @@ mod test {
             Arc::new(Self {
                 id,
                 size: Mutex::new(size),
+                focus_events: Arc::default(),
             })
         }
     }
@@ -2314,6 +2322,97 @@ mod test {
         fn get_current_working_dir(&self, _policy: CachePolicy) -> Option<Url> {
             None
         }
+
+        fn focus_changed(&self, focused: bool) {
+            self.focus_events.lock().push(FocusEvent::Pane(focused));
+        }
+
+        fn window_focus_changed(&self, focused: bool) {
+            self.focus_events.lock().push(FocusEvent::Window(focused));
+        }
+    }
+
+    #[test]
+    fn client_focus_distinguishes_window_changes_from_pane_handoffs() {
+        use crate::{ClientId, Window, DEFAULT_WORKSPACE};
+
+        let mux = Arc::new(Mux::new(None));
+        Mux::set_mux(&mux);
+        let client = Arc::new(ClientId::new());
+        mux.register_client(Arc::clone(&client));
+
+        let size = TerminalSize {
+            rows: 24,
+            cols: 80,
+            ..TerminalSize::default()
+        };
+        let make_pane = |id| {
+            let focus_events = Arc::default();
+            let pane: Arc<dyn Pane> = Arc::new(FakePane {
+                id,
+                size: Mutex::new(size),
+                focus_events: Arc::clone(&focus_events),
+            });
+            (pane, focus_events)
+        };
+        let add_window = |pane: &Arc<dyn Pane>| {
+            let mut window = Window::new(Some(DEFAULT_WORKSPACE.into()), None);
+            let tab = Arc::new(Tab::new(&size));
+            tab.assign_pane(pane);
+            mux.add_tab_and_active_pane(&tab).unwrap();
+            window.push_tab(&tab);
+            mux.windows.write().insert(window.window_id(), window);
+            tab
+        };
+
+        let (pane_a, a) = make_pane(1);
+        let (pane_b, b) = make_pane(2);
+        let (pane_c, c) = make_pane(3);
+        let (unresolved, _) = make_pane(4);
+        add_window(&pane_a);
+        let second_tab = add_window(&pane_b);
+        mux.add_pane(&unresolved).unwrap();
+
+        mux.record_focus_for_client(&client, 1);
+        mux.record_focus_for_client(&client, 2);
+        // A split can change the active pane before the client records it.
+        mux.add_pane(&pane_c).unwrap();
+        second_tab
+            .split_and_insert(
+                0,
+                SplitRequest {
+                    target_is_second: true,
+                    ..Default::default()
+                },
+                pane_c,
+            )
+            .unwrap();
+        mux.record_focus_for_client(&client, 1);
+        let inactive_b = std::mem::take(&mut *b.lock());
+        mux.record_focus_for_client(&client, 3);
+        second_tab.set_active_pane(&pane_b);
+        // Ignore the tab's own focus events to check what the mux synthesizes.
+        c.lock().clear();
+        b.lock().clear();
+        mux.record_focus_for_client(&client, 2);
+        mux.record_focus_for_client(&client, 4);
+        Mux::shutdown();
+
+        assert_eq!(
+            *a.lock(),
+            [
+                FocusEvent::Pane(true),
+                FocusEvent::Window(false),
+                FocusEvent::Pane(true),
+                FocusEvent::Window(false),
+            ]
+        );
+        assert_eq!(
+            inactive_b,
+            [FocusEvent::Pane(true), FocusEvent::Pane(false)]
+        );
+        assert_eq!(*b.lock(), [FocusEvent::Pane(true), FocusEvent::Pane(false)]);
+        assert_eq!(*c.lock(), [FocusEvent::Pane(false)]);
     }
 
     #[test]
